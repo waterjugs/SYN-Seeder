@@ -164,16 +164,18 @@ class WindowTests {
     }
 
     static Test_player_count_is_fetched_without_waiting() {
-        starts := []
+        starts := [], limits := []
         Patches.Set(Http, "Start", (this, url, accept := "", timeout := 0, async := false) => (starts.Push([url, async]), {}))
         Patches.Set(Http, "Done", (*) => true)
         Patches.Set(Http, "Check", (this, req) => req)
-        Patches.Set(Http, "BodyText", (*) => '{"result": {"name": "x", "player_count": 12, "player_count_by_team": {"allied": 6, "axis": 6}}, "failed": false}')
+        page := '{"result": {"name": "x", "player_count": 12, "player_count_by_team": {"allied": 6, "axis": 6}}, "failed": false}'
+        Patches.Set(Http, "BodyText", (this, req, maxBytes := 0) => (limits.Push(maxBytes), page))
         check(w, calls) {
             w.RefreshServer()
             AssertEq(starts, [[w.config.crcon_url, true]])
             w.PollServer()
             AssertEq([w.count, w.NeedText(), w.request], [12, "Needs 68 more", ""])
+            AssertEq(limits, [ServerStats.MAX_BYTES])  ; the same size limit as a run's
         }
         WindowTests.With(check)
     }

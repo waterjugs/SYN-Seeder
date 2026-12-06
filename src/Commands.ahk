@@ -61,6 +61,19 @@ ParseArgs(args) {
     return opts
 }
 
+; The command line (see ParseArgs), or "" after logging what's wrong with it.
+; Nobody may be there to close an error dialog, which is what the built exe
+; shows for an error nothing catches, so a mistyped command ends up in the log.
+CommandLine(args) {
+    try
+        return ParseArgs(args)
+    catch as err {
+        try Logs.Open()  ; making the app's folder can fail too
+        Logs.Error("Can't start: " err.Message)
+        return ""
+    }
+}
+
 ; A seeding run. ``passOn`` is this run's command line for a new version to
 ; carry on with; ``installTo`` and ``oldPids`` are set when this process is
 ; that new version.

@@ -222,10 +222,12 @@ class Updater {
 
     ; Starts the new exe to install itself over ``exe`` and take over this run.
     ;
-    ; True once it has taken the seeding lock. False if it didn't start; then
-    ; this process has the lock back and carries on as it is. STOPPED if the
-    ; run was asked to stop (``clock`` says when): then nothing is started, or
-    ; what was started is ended, and this process has the lock back.
+    ; True once it has taken the seeding lock, or if another run took the lock
+    ; first: both versions then leave the run to that one, and the download is
+    ; kept for next time. False if it didn't start; then this process has the
+    ; lock back and carries on as it is. STOPPED if the run was asked to stop
+    ; (``clock`` says when): then nothing is started, or what was started is
+    ; ended, and this process has the lock back.
     static HandOver(fresh, exe, tag, args, clock := "") {
         clock := clock ? clock : SeedClock()
         Sleep(-1)  ; take in a stop asked for while the update was downloading
@@ -236,18 +238,24 @@ class Updater {
         }
         old := DllCall("GetCurrentProcessId", "UInt")
         SeedLock.Release()
-        pid := 0, stopped := false
+        pid := 0, stopped := false, yielded := false
         try {
             pid := SeedLock.Spawn(fresh, "--install-to " QuoteArg(exe) " --old-pid " old (args != "" ? " " args : ""))
             deadline := clock.Now() + Updater.HANDOVER_SECONDS
             while clock.Now() < deadline && SeedLock.Alive(pid) {
-                if SeedLock.HeldElsewhere() {
+                ; The new version names its run's window once it has the
+                ; lock, which tells it from another run that took the lock
+                ; meanwhile (see RunSeed).
+                if SeedLock.HeldElsewhere() && SeedLock.Announced(pid) {
                     Logs.Info(tag " has taken over this run")
                     return true
                 }
                 clock.Sleep(0.5)
             }
-            Logs.Warning(tag " didn't start; carrying on with v" App.VERSION)
+            if SeedLock.HeldElsewhere()
+                yielded := true  ; to another run, which the new version leaves the run to as well
+            else
+                Logs.Warning(tag " didn't start; carrying on with v" App.VERSION)
         } catch SeedStopped {
             stopped := true  ; the new version hasn't taken over yet, so it's ended below
         } catch as err {  ; whatever happens, this process must get the lock back
@@ -255,7 +263,7 @@ class Updater {
         }
         if pid && SeedLock.Alive(pid)
             SeedLock.End(pid)
-        if !stopped  ; a stopped handover's download is fine for the next run
+        if !stopped && !yielded  ; the download is fine for the next run then
             try FileDelete(fresh)
         if !SeedLock.Claim() {
             Logs.Info("Another seeding run started meanwhile; leaving it to that one")
@@ -264,16 +272,27 @@ class Updater {
         return stopped ? Updater.STOPPED : false
     }
 
-    ; Run by the new version that HandOver() started: copies this exe over ``target``.
+    ; Run by the new version that HandOver() started: copies this exe
+    ; (``source`` in tests) over ``target``.
+    ;
+    ; Only a release build running as SynSeeder-update.exe does this, and only
+    ; over the SynSeeder.exe in its own folder, the one HandOver() names: any
+    ; other --install-to is refused with a warning, and nothing is copied.
     ;
     ; Waits for the old version's process to end, since Windows won't replace
     ; a running exe. If something else still has the file open, it returns
     ; false and keeps trying in the background for the rest of the run; a
-    ; later run hands over again if this one never managed.
+    ; later run hands over again if this one never managed, after clearing
+    ; away the copy left waiting (see Cleanup).
     static Install(target, oldPids, source := "") {
+        source := source != "" ? source : A_ScriptFullPath
+        if (why := Updater._Refused(target, source)) != "" {
+            Logs.Warning("Not installing over " target ": " why)
+            return false
+        }
         temp := target ".new"
         try {
-            FileCopy(source != "" ? source : A_ScriptFullPath, temp, true)
+            FileCopy(source, temp, true)
         } catch as err {
             Logs.Warning("Couldn't copy the update into place: " err.Message)
             try FileDelete(temp)
@@ -293,6 +312,18 @@ class Updater {
         Updater.retrying := retry
         SetTimer(retry, Updater.RETRY_SECONDS * 1000)
         return false
+    }
+
+    ; Why ``source`` mustn't copy itself over ``target`` (see Install), or "" if it may.
+    static _Refused(target, source) {
+        if !Updater.ReleaseBuild()
+            return "this isn't a release build"
+        SplitPath(source, &name, &folder)
+        if name != Updater.UPDATE_NAME
+            return "this program isn't " Updater.UPDATE_NAME
+        if !SamePath(target, folder "\" Updater.ASSET_NAME)
+            return "it isn't the " Updater.ASSET_NAME " in this program's folder"
+        return ""
     }
 
     ; Moves ``temp`` over ``target``, trying ``tries`` times ``wait`` seconds apart.

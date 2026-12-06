@@ -63,6 +63,15 @@ class SeedLock {
         return out
     }
 
+    ; True once process ``pid`` has named its main window as a seeding run's,
+    ; which a run does as soon as it has the lock (see RunSeed).
+    static Announced(pid) {
+        for hwnd in SeedLock.Runs()
+            if SeedLock.Owner(hwnd) = pid
+                return true
+        return false
+    }
+
     ; True while a run is going: one holds the lock, or is starting up or
     ; handing over to a new version and has its window up.
     static Running() => SeedLock.HeldElsewhere() || SeedLock.Runs().Length > 0

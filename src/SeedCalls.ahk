@@ -223,14 +223,9 @@ class SeedCalls {
     ; redirect (tests swap this).
     static _Send(url) => Http.Start(url, "application/json", SeedCalls.TIMEOUT, true, false)
 
-    static Read(req) {
-        Http.Check(req)
-        body := req.ResponseBody
-        Http._Bytes(body, &size)
-        if size > SeedCalls.MAX_BYTES
-            throw Error("the answer is too big (" size " bytes)")
-        return SeedCalls.Parse(Http.BodyText(req))
-    }
+    ; {call, age} from the service's answer ``req`` (see Parse). Throws if it
+    ; isn't 200 OK or is too big to be the service's.
+    static Read(req) => SeedCalls.Parse(Http.BodyText(Http.Check(req), SeedCalls.MAX_BYTES))
 
     ; {call, age} from the answer's text. Throws ValueError unless it's
     ; {"call": null} or a call: 32 lowercase hex digits, 0 to 899 seconds old.
@@ -284,21 +279,15 @@ class SeedCalls {
         return state
     }
 
-    ; Writes the file in one go (see ReplaceFile). False, after logging why, if it can't.
+    ; Writes the file in one go (see WriteFileAtomic): never half a note. False,
+    ; after logging why, if it can't.
     static SaveState(state, path := "") {
         path := path != "" ? path : SeedCalls.StatePath
         stamp(time) => time != "" ? FormatTime(time, "yyyy-MM-dd'T'HH:mm:ss'Z'") : ""
         data := Map("last_call", state.last_call, "last_run", stamp(state.last_run),
             "runs_today", state.runs_today, "retry_after", stamp(state.retry_after))
         try {
-            temp := path ".tmp"
-            text := Json.Dump(data, "  ", ["last_call", "last_run", "runs_today", "retry_after"])
-            file := FileOpen(temp, "w", "UTF-8-RAW")
-            written := file.Write(text)
-            file.Close()
-            if written != StrPut(text, "UTF-8") - 1  ; a full disk, say: never put half a note in place
-                throw Error("only " written " bytes written")
-            ReplaceFile(temp, path)
+            WriteFileAtomic(path, Json.Dump(data, "  ", ["last_call", "last_run", "runs_today", "retry_after"]))
             return true
         } catch as err {
             Logs.Warning("Seed call: couldn't save " path " (" err.Message ")")

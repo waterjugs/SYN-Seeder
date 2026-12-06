@@ -77,11 +77,13 @@ InstalledRelease(realHandOver := false) {
     return state
 }
 
-; The seeding lock and process starting, as Vet and HandOver use them. The
-; new version's check of itself exits with ``checkExits`` once it has been
-; asked ``checkTakes`` times ("": it never exits).
+; The seeding lock and process starting, as Vet and HandOver use them. A run
+; takes the lock once it has been checked ``takesLockAfter`` times ("": none
+; does): the new version (4242, as Spawn says) unless ``lockedBy`` names
+; another. The new version's check of itself exits with ``checkExits`` once
+; it has been asked ``checkTakes`` times ("": it never exits).
 FakeLock(options := "") {
-    lock := {events: [], checks: 0, polls: 0, takesLockAfter: "", exitsAfter: "", spawnError: "", freeAtEnd: true,
+    lock := {events: [], checks: 0, polls: 0, takesLockAfter: "", lockedBy: 4242, exitsAfter: "", spawnError: "", freeAtEnd: true,
         checkExits: "", checkTakes: 0, asked: 0}
     if IsObject(options)
         for name, value in options.OwnProps()
@@ -106,6 +108,8 @@ FakeLock(options := "") {
         return lock.takesLockAfter != "" && lock.checks > lock.takesLockAfter
     }
     Patches.Set(SeedLock, "HeldElsewhere", held)
+    ; the run that took the lock names its window as a run's
+    Patches.Set(SeedLock, "Announced", (this, pid) => lock.takesLockAfter != "" && lock.checks > lock.takesLockAfter && pid = lock.lockedBy)
     Patches.Set(SeedLock, "End", (this, pid) => lock.events.Push("end " pid))
     watch(this, program, arguments) {
         SplitPath(program, &name)
@@ -136,6 +140,15 @@ HandOverWith(lock, clock := "") {
     exe := App.Dir "\SynSeeder.exe"
     taken := Updater.HandOver(fresh, exe, "v1.2.0", "--seed --max-minutes 5", clock ? clock : FakeClock())
     return {taken: taken, fresh: fresh, exe: exe}
+}
+
+; A release build's folder as a hand-over leaves it: the old SynSeeder.exe
+; and, next to it, the new version, which installs itself as SynSeeder-update.exe.
+InstallFixture() {
+    folder := App.Dir "\bin"
+    DirCreate(folder)
+    Patches.Set(Updater, "ReleaseBuild", (*) => true)
+    return {folder: folder, target: WriteExe(folder "\SynSeeder.exe"), source: WriteExe(folder "\" Updater.UPDATE_NAME, 1002, 0x42)}
 }
 
 FilesIn(folder) {
@@ -490,33 +503,68 @@ class UpdateTests {
         Assert(HandOverWith(lock).taken)
     }
 
+    ; Another run can take the lock in the moment this one lets go of it. The
+    ; new version then leaves the run to that one, and so does this one,
+    ; without saying the new version took over or throwing its download away.
+    static Test_hand_over_tells_another_run_from_the_new_version() {
+        lock := FakeLock({takesLockAfter: 1, lockedBy: 777, exitsAfter: 4, freeAtEnd: false})
+        Logs.capture := []
+        result := HandOverWith(lock)
+        Assert(result.taken)
+        AssertEq(Logs.capture, ["INFO Another seeding run started meanwhile; leaving it to that one"])
+        AssertEq([lock.events.Length, lock.events[1], lock.events[3]], [3, "release", "claim"])  ; nothing ended
+        Assert(FileExist(result.fresh))  ; still good for the next run
+    }
+
     ; The new version installing itself
 
     static Test_install_copies_itself_over_the_old_exe() {
-        folder := App.Dir "\bin"
-        DirCreate(folder)
-        target := WriteExe(folder "\SynSeeder.exe")
-        source := WriteExe(App.Dir "\" Updater.UPDATE_NAME, 1002, 0x42)
-        Assert(Updater.Install(target, [], source))
-        AssertEq(Sha256.File(target), Sha256.File(source))
-        AssertEq(FilesIn(folder), ["SynSeeder.exe"])
+        files := InstallFixture()
+        Assert(Updater.Install(files.target, [], files.source))
+        AssertEq(Sha256.File(files.target), Sha256.File(files.source))
+        AssertEq(FilesIn(files.folder), ["SynSeeder-update.exe", "SynSeeder.exe"])
+    }
+
+    ; --install-to is only for the hand-over: a release build, running as
+    ; SynSeeder-update.exe, copies itself over the SynSeeder.exe beside it.
+    ; Started any other way, it copies nothing anywhere.
+    static Test_install_refuses_anything_but_a_hand_over() {
+        files := InstallFixture()
+        DirCreate(App.Dir "\other")
+        notHere := "it isn't the SynSeeder.exe in this program's folder"
+        cases := [
+            [WriteExe(App.Dir "\other\SynSeeder.exe"), files.source, notHere],  ; in another folder
+            [WriteExe(files.folder "\notes.txt"), files.source, notHere],  ; another file
+            [files.target, WriteExe(files.folder "\SynSeeder (1).exe", 1002, 0x42), "this program isn't SynSeeder-update.exe"]]
+        for item in cases {
+            before := Sha256.File(item[1])
+            Logs.capture := []
+            Assert(!Updater.Install(item[1], [], item[2]), "case " A_Index)
+            AssertEq(Logs.capture, ["WARNING Not installing over " item[1] ": " item[3]], "case " A_Index)
+            AssertEq(Sha256.File(item[1]), before, "case " A_Index)
+            Assert(!FileExist(item[1] ".new"), "case " A_Index)
+        }
+        Patches.Set(Updater, "ReleaseBuild", (*) => false)  ; a test build, or the script itself
+        before := Sha256.File(files.target)
+        Logs.capture := []
+        Assert(!Updater.Install(files.target, [], files.source))
+        AssertEq(Logs.capture, ["WARNING Not installing over " files.target ": this isn't a release build"])
+        AssertEq(Sha256.File(files.target), before)
+        AssertEq(FilesIn(files.folder), ["notes.txt", "SynSeeder (1).exe", "SynSeeder-update.exe", "SynSeeder.exe"])
     }
 
     static Test_install_waits_while_the_old_exe_is_in_use() {
-        folder := App.Dir "\bin"
-        DirCreate(folder)
-        target := WriteExe(folder "\SynSeeder.exe")
-        source := WriteExe(App.Dir "\" Updater.UPDATE_NAME, 1002, 0x42)
+        files := InstallFixture()
         Patches.Value(Updater, "REPLACE_TRIES", 2)
-        hold := FileOpen(target, "r -rwd")  ; e.g. a SynSeeder window started from it
+        hold := FileOpen(files.target, "r -rwd")  ; e.g. a SynSeeder window started from it
         try
-            Assert(!Updater.Install(target, [], source))
+            Assert(!Updater.Install(files.target, [], files.source))
         finally
             hold.Close()
         SetTimer(Updater.retrying, 0)  ; the background retry isn't part of this test
-        AssertEq(FilesIn(folder), ["SynSeeder.exe", "SynSeeder.exe.new"])  ; kept for the retries
-        Assert(Updater.Replace(target ".new", target, 1, 0))
-        AssertEq(Sha256.File(target), Sha256.File(source))
+        AssertEq(FilesIn(files.folder), ["SynSeeder-update.exe", "SynSeeder.exe", "SynSeeder.exe.new"])  ; kept for the retries
+        Assert(Updater.Replace(files.target ".new", files.target, 1, 0))
+        AssertEq(Sha256.File(files.target), Sha256.File(files.source))
     }
 
     static Test_replacing_puts_the_new_file_in_place() {
@@ -553,15 +601,13 @@ class UpdateTests {
     }
 
     static Test_install_stops_retrying_once_the_new_file_is_gone() {
-        folder := App.Dir "\bin"
-        DirCreate(folder)
-        target := WriteExe(folder "\SynSeeder.exe")
-        source := WriteExe(App.Dir "\" Updater.UPDATE_NAME, 1002, 0x42)
+        files := InstallFixture()
+        target := files.target
         sha := Sha256.File(target)
         Patches.Value(Updater, "REPLACE_TRIES", 1)
         hold := FileOpen(target, "r -rwd")
         try
-            Assert(!Updater.Install(target, [], source))
+            Assert(!Updater.Install(target, [], files.source))
         finally
             hold.Close()
         retry := Updater.retrying
@@ -573,21 +619,33 @@ class UpdateTests {
             retry()
             AssertEq(tries, 0, "the retry kept trying to install a file that's gone")
             AssertEq(Sha256.File(target), sha)
-            AssertEq(FilesIn(folder), ["SynSeeder.exe"])
+            AssertEq(FilesIn(files.folder), ["SynSeeder-update.exe", "SynSeeder.exe"])
         } finally
             SetTimer(retry, 0)
     }
 
     static Test_install_gives_up_if_it_cant_copy_itself() {
-        folder := App.Dir "\bin"
-        DirCreate(folder)
-        target := WriteExe(folder "\SynSeeder.exe")
-        Assert(!Updater.Install(target, [], App.Dir "\missing.exe"))
-        AssertEq(FilesIn(folder), ["SynSeeder.exe"])
+        files := InstallFixture()
+        FileDelete(files.source)
+        Assert(!Updater.Install(files.target, [], files.source))
+        AssertEq(FilesIn(files.folder), ["SynSeeder.exe"])
     }
 
     static Test_newer_installed_copy_is_left_alone() {
         Assert(!DailyTask.NewerInstalled(App.Dir "\missing.exe"))
         Assert(!DailyTask.NewerInstalled(WriteExe(App.Dir "\plain.exe")))  ; no version details
+    }
+
+    ; Windows gives an exe's version in four parts: 1.2.3.0.
+    static Test_exe_versions_are_read_whole() {
+        AssertEq(DailyTask.ExeVersion("1.2.3.0"), [1, 2, 3])
+        AssertEq(DailyTask.ExeVersion("1.2.3"), [1, 2, 3])  ; not 1.2
+        AssertEq(DailyTask.ExeVersion("1.2"), "")
+        AssertEq(DailyTask.ExeVersion(""), "")
+        ; AutoHotkey itself is a real exe with a version: newer than 1.0.0, and not newer than itself
+        Patches.Value(App, "VERSION", "1.0.0")
+        Assert(DailyTask.NewerInstalled(A_AhkPath))
+        Patches.Value(App, "VERSION", A_AhkVersion)
+        Assert(!DailyTask.NewerInstalled(A_AhkPath))
     }
 }

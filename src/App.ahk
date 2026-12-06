@@ -178,6 +178,29 @@ ReplaceFile(temp, target) {
         throw OSError()
 }
 
+; Writes ``text`` to ``path`` as UTF-8 (no byte-order mark) in one go: to
+; ``path``.tmp first, then swapped in by ReplaceFile, so a full disk or a
+; power cut leaves the old file, never part of the new one. Throws if it
+; can't, after deleting the .tmp file; ``path`` is then left as it was.
+; ``open`` opens the .tmp file for writing (tests pass their own).
+WriteFileAtomic(path, text, open := "") {
+    temp := path ".tmp"
+    size := StrPut(text, "UTF-8") - 1
+    try {
+        file := open ? open(temp) : FileOpen(temp, "w", "UTF-8-RAW")
+        try
+            written := file.Write(text)
+        finally
+            file.Close()
+        if written != size  ; a full disk, say
+            throw Error("only " written " of " size " bytes written")
+        ReplaceFile(temp, path)
+    } catch as err {
+        try FileDelete(temp)
+        throw err
+    }
+}
+
 ; Joins an array's items with ``sep``.
 JoinList(items, sep := ", ") {
     out := ""

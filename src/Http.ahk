@@ -34,12 +34,15 @@ class Http {
         return req
     }
 
-    ; A response's body, read as UTF-8. ResponseBody is a new array each time,
-    ; freed as soon as nothing holds it, so ``body`` keeps it until StrGet has
-    ; copied the bytes.
-    static BodyText(req) {
+    ; A response's body, read as UTF-8. Throws if it's over ``maxBytes``, when
+    ; that's given. ResponseBody is a new array each time, so it's read once,
+    ; and since the array is freed as soon as nothing holds it, ``body`` keeps
+    ; it until StrGet has copied the bytes.
+    static BodyText(req, maxBytes := 0) {
         body := req.ResponseBody
         data := Http._Bytes(body, &size)
+        if maxBytes && size > maxBytes
+            throw Error("the answer is too big (" size " bytes)")
         text := size ? StrGet(data, size, "UTF-8") : ""
         return text
     }
@@ -62,12 +65,7 @@ class Http {
             }
             Sleep(20)
         }
-        Http.Check(req)
-        body := req.ResponseBody
-        Http._Bytes(body, &size)
-        if size > maxBytes
-            throw Error("the answer is too big (" size " bytes)")
-        return Http.BodyText(req)
+        return Http.BodyText(Http.Check(req), maxBytes)
     }
 
     ; Saves the body of a GET request to ``path``. Returns its size in bytes.
@@ -248,9 +246,11 @@ class ServerStats {
     static WeakerSide(status) => status.allied <= status.axis ? "allies" : "axis"
 }
 
-; SHA-256 checksums, with Windows' own cryptography (bcrypt.dll).
+; SHA-256 checksums, with Windows' own cryptography (bcrypt.dll). A step
+; that fails throws OSError, and whatever happens, what Windows lent for the
+; checksum is handed back (see _Close).
 class Sha256 {
-    ; Lowercase hex checksum of a file, or "" if it can't be read.
+    ; Lowercase hex checksum of a file, or "" if it can't be opened.
     static File(path) {
         try
             source := FileOpen(path, "r")
@@ -259,21 +259,28 @@ class Sha256 {
         if !source
             return ""
         chunk := Buffer(1 << 20)
-        hash := Sha256._Start()
+        hash := ""
         try {
+            hash := Sha256._Start()
             while (n := source.RawRead(chunk, chunk.Size)) > 0
-                DllCall("bcrypt\BCryptHashData", "Ptr", hash.handle, "Ptr", chunk, "UInt", n, "UInt", 0)
+                Sha256._Add(hash, chunk, n)
+            return Sha256._Finish(hash)
         } finally {
             source.Close()
+            if hash
+                Sha256._Close(hash)
         }
-        return Sha256._Finish(hash)
     }
 
     ; Lowercase hex checksum of ``size`` bytes at ``ptr``.
     static Bytes(ptr, size) {
         hash := Sha256._Start()
-        DllCall("bcrypt\BCryptHashData", "Ptr", hash.handle, "Ptr", ptr, "UInt", size, "UInt", 0)
-        return Sha256._Finish(hash)
+        try {
+            Sha256._Add(hash, ptr, size)
+            return Sha256._Finish(hash)
+        } finally {
+            Sha256._Close(hash)
+        }
     }
 
     static Text(text) {
@@ -292,14 +299,28 @@ class Sha256 {
         return {alg: alg, handle: handle}
     }
 
+    ; Adds ``size`` bytes at ``ptr`` to the checksum.
+    static _Add(hash, ptr, size) => Sha256._Check(DllCall("bcrypt\BCryptHashData", "Ptr", hash.handle, "Ptr", ptr, "UInt", size, "UInt", 0))
+
+    ; The checksum as lowercase hex. Call _Close after it.
     static _Finish(hash) {
         digest := Buffer(32)
-        DllCall("bcrypt\BCryptFinishHash", "Ptr", hash.handle, "Ptr", digest, "UInt", 32, "UInt", 0)
-        DllCall("bcrypt\BCryptDestroyHash", "Ptr", hash.handle)
-        DllCall("bcrypt\BCryptCloseAlgorithmProvider", "Ptr", hash.alg, "UInt", 0)
+        Sha256._Check(DllCall("bcrypt\BCryptFinishHash", "Ptr", hash.handle, "Ptr", digest, "UInt", 32, "UInt", 0))
         hex := ""
         loop 32
             hex .= Format("{:02x}", NumGet(digest, A_Index - 1, "UChar"))
         return hex
+    }
+
+    ; Hands back what _Start got from Windows.
+    static _Close(hash) {
+        DllCall("bcrypt\BCryptDestroyHash", "Ptr", hash.handle)
+        DllCall("bcrypt\BCryptCloseAlgorithmProvider", "Ptr", hash.alg, "UInt", 0)
+    }
+
+    ; Throws unless ``status``, a bcrypt function's answer, says it worked.
+    static _Check(status) {
+        if status != 0
+            throw OSError("SHA-256 failed (status 0x" Format("{:08X}", status & 0xFFFFFFFF) ")")
     }
 }
