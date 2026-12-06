@@ -48,11 +48,15 @@ class DailyTask {
         if !FileExist(target)
             return false
         try
-            installed := App.ParseVersion(RegExReplace(FileGetVersion(target), "\.\d+$"))
+            installed := DailyTask.ExeVersion(FileGetVersion(target))
         catch
             return false
         return installed != "" && App.CompareVersions(installed, App.ParseVersion(App.VERSION)) > 0
     }
+
+    ; An exe's version, "1.2.3.0" as Windows gives it (or "1.2.3"), as [1, 2, 3];
+    ; "" if it isn't one.
+    static ExeVersion(text) => App.ParseVersion(RegExReplace(text, "^(\d+\.\d+\.\d+)\.\d+$", "$1"))
 
     ; The task's XML. Starts at ``startTime`` (24-hour "HH:MM", local time)
     ; every day from the next time it comes round.

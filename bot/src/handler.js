@@ -12,6 +12,7 @@
 //   GET  /seed-call            what the PCs check about once a minute
 //   GET  /                     a short "it's running" page
 
+import { readBody } from './body.js';
 import { verifyRequest } from './discord.js';
 import { LIMITS, newCallId, seedCallBody } from './rules.js';
 
@@ -93,6 +94,8 @@ async function handleInteraction(request, deps) {
   if (deps.problems.includes('DISCORD_PUBLIC_KEY')) {
     return text('Bad request signature. (The bot is missing its DISCORD_PUBLIC_KEY setting.)', 401);
   }
+  // The address is public and this comes before the signature check, so
+  // nobody can make the Worker take in a huge body (see readBody).
   const body = await readBody(request, MAX_BODY_BYTES);
   if (body === null) return text('Too big.', 413);
   const signed = await verifyRequest(
@@ -117,36 +120,6 @@ async function handleInteraction(request, deps) {
   } catch {
     return json(privateReply(NOT_CALLED));
   }
-}
-
-// The request's body as text, or null if it's longer than ``maxBytes``. One
-// that says it's too long isn't read at all, and one that turns out to be is
-// dropped as soon as it passes the limit. The address is public and this
-// comes before the signature check, so nobody can make the Worker take in a
-// huge body.
-async function readBody(request, maxBytes) {
-  if (Number(request.headers.get('Content-Length')) > maxBytes) return null;
-  if (!request.body) return '';
-  const reader = request.body.getReader();
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
 }
 
 // The answer to /seed. Every refusal is seen only by the person who typed it.

@@ -34,7 +34,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false  # nothing here pushes, so the token isn't left in the folder
 
@@ -105,7 +105,7 @@ jobs:
           ./tools/run_ahk.ps1 -Program ahk\AutoHotkey64.exe -Arguments /ErrorStdOut, tests\run_tests.ahk -Seconds 900 `
             -Expect '^\d+ passed, 0 failed$'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.13"
 
@@ -178,13 +178,13 @@ jobs:
           for ($i = 0; $i -lt $text.Length; $i += 800) { echo ("window.png " + $text.Substring($i, [Math]::Min(800, $text.Length - $i))) }
           echo "::endgroup::"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: SynSeeder
           path: dist/SynSeeder.exe
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
           name: checks
@@ -203,11 +203,11 @@ jobs:
     permissions:
       contents: write  # to make the draft release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false  # for CHANGELOG.md; the step that uses the token is given it
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: SynSeeder
           path: dist
@@ -268,11 +268,11 @@ jobs:
     permissions:
       contents: write  # on a tag: to see the draft release and download its exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false  # the steps that use the token are given it
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: SynSeeder
           path: dist
@@ -292,7 +292,7 @@ jobs:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
         run: python3 tools/vt_scan.py dist/SynSeeder.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
           name: vt-results

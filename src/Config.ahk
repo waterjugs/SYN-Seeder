@@ -76,8 +76,10 @@ class SeederConfig {
         inRange(low, high) => (value is Integer || value is Float) && value >= low && value <= high
         wholeIn(low, high) => value is Integer && value >= low && value <= high
         switch name, true {
-            case "server_name", "launcher", "epic_app_name", "process_name":
+            case "server_name", "epic_app_name", "process_name":
                 return value is String
+            case "launcher":  ; in any case, as the game's start reads it
+                return value is String && (value = "steam" || value = "epic")
             case "server_search":
                 return value is String && value != ""
             case "crcon_url":
@@ -115,10 +117,7 @@ class SeederConfig {
             data[name] := value
             order.Push(name)
         }
-        text := Json.Dump(data, "  ", order)
-        temp := path ".tmp"
-        FileOpen(temp, "w", "UTF-8-RAW").Write(text)
-        ReplaceFile(temp, path)
+        WriteFileAtomic(path, Json.Dump(data, "  ", order))
         return path
     }
 }

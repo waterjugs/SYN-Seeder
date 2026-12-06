@@ -10,6 +10,15 @@ ThrowOffline(*) {
     throw Error("offline")
 }
 
+; A file that takes only the first ``keep`` characters it's given, as one on a full disk would.
+class ShortFile {
+    __New(path, keep) {
+        this.file := FileOpen(path, "w", "UTF-8-RAW"), this.keep := keep
+    }
+    Write(text) => this.file.Write(SubStr(text, 1, this.keep))
+    Close() => this.file.Close()
+}
+
 class MiscTests {
     ; Settings
 
@@ -83,6 +92,57 @@ class MiscTests {
         FileAppend('{"process_name": null, "epic_app_name": ""}', path, "UTF-8-RAW")
         config := SeederConfig.Load(path)
         AssertEq([config.process_name, config.epic_app_name, config.ignored], ["", "", []])
+    }
+
+    ; A typo can't quietly start the game with the wrong launcher: it's named,
+    ; like any other value that can't be used.
+    static Test_launcher_must_be_steam_or_epic() {
+        for value in ["steam", "epic", "Epic", "STEAM"]
+            Assert(SeederConfig.Valid("launcher", value), value)
+        for value in ["EpicGames", "", "Steam ", 1]
+            Assert(!SeederConfig.Valid("launcher", value), String(value))
+        path := App.Dir "\config.json"
+        FileAppend('{"launcher": "EpicGames"}', path, "UTF-8-RAW")
+        config := SeederConfig.Load(path)
+        AssertEq([config.launcher, config.ignored], ["steam", ["launcher"]])
+    }
+
+    ; Settings and the seed-call note are put in place whole or not at all,
+    ; and leave no .tmp file behind.
+    static Test_files_are_written_whole_or_not_at_all() {
+        path := App.Dir "\note.json"
+        WriteFileAtomic(path, "old")
+        WriteFileAtomic(path, '{"new": "é"}')
+        AssertEq(FileRead(path, "UTF-8"), '{"new": "é"}')
+        Assert(!FileExist(path ".tmp"))
+        ; a full disk: only part of it was written
+        err := AssertThrows(Error, () => WriteFileAtomic(path, "a whole new file", (temp) => ShortFile(temp, 3)))
+        AssertEq(err.Message, "only 3 of 16 bytes written")
+        AssertEq(FileRead(path, "UTF-8"), '{"new": "é"}')
+        Assert(!FileExist(path ".tmp"))
+        ; another program has the file open, so it can't be swapped
+        held := FileOpen(path, "r -rwd")
+        try
+            AssertThrows(OSError, () => WriteFileAtomic(path, "newer"))
+        finally
+            held.Close()
+        AssertEq(FileRead(path, "UTF-8"), '{"new": "é"}')
+        Assert(!FileExist(path ".tmp"))
+    }
+
+    static Test_settings_that_cant_be_saved_leave_the_old_ones() {
+        path := App.Dir "\config.json"
+        SeederConfig().Save(path)
+        before := FileRead(path, "UTF-8")
+        config := SeederConfig()
+        config.start_time := "06:35"
+        held := FileOpen(path, "r -rwd")
+        try
+            AssertThrows(OSError, () => config.Save(path))
+        finally
+            held.Close()
+        AssertEq(FileRead(path, "UTF-8"), before)
+        AssertEq(FilesIn(App.Dir), ["config.json"])
     }
 
     ; What a saved file holds always loads back whole.
@@ -178,6 +238,21 @@ class MiscTests {
             AssertEq(Http.BodyText(FakeResponse(want)), want, n " characters")
         }
         AssertEq(Http.BodyText(FakeResponse("")), "")
+    }
+
+    ; Each read of ResponseBody copies the whole answer, so it's read once,
+    ; size limit and all. The limit is in bytes: é is two.
+    static Test_an_answer_is_read_once() {
+        answer := FakeResponse("é")
+        AssertEq(Http.BodyText(answer, 2), "é")
+        err := AssertThrows(Error, () => Http.BodyText(answer, 1))
+        AssertEq([err.Message, answer.reads], ["the answer is too big (2 bytes)", 2])
+        answer := FakeResponse(LIVE_STATS)
+        Patches.Set(Http, "Start", (*) => answer)
+        AssertEq([ServerStats.Fetch("https://stats.example/api", 2).players, answer.reads], [11, 1])
+        answer := FakeResponse('{"call":null}')
+        Patches.Set(SeedCalls, "_Send", (*) => answer)
+        AssertEq([SeedCalls.Fetch().call, answer.reads], ["", 1])
     }
 
     static Test_failed_response_is_an_error() {
@@ -284,6 +359,17 @@ class MiscTests {
             }
             Assert(threw, JoinList(args, " "))
         }
+    }
+
+    ; A mistyped command line ends the program with a line in the log, not an
+    ; error dialog that nobody may be there to close.
+    static Test_a_bad_command_line_is_logged_not_thrown() {
+        Logs.capture := []
+        AssertEq(CommandLine(["--minutes", "abc"]), "")
+        AssertEq(CommandLine(["--seed", "--max-minutes"]), "")
+        AssertEq(Logs.capture, ["ERROR Can't start: --minutes needs a number, not abc", "ERROR Can't start: --max-minutes needs a value"])
+        Assert(InStr(FileRead(App.Dir "\seeder.log", "UTF-8"), "ERROR Can't start: --minutes needs a number, not abc"))
+        Assert(CommandLine(["--seed"]).seed)
     }
 
     ; Helpers
@@ -511,6 +597,37 @@ class MiscTests {
     static Test_sha256() {
         AssertEq(Sha256.Text("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         AssertEq(Sha256.File(App.Dir "\missing"), "")
+    }
+
+    ; A file is read a megabyte at a time.
+    static Test_sha256_of_a_file_bigger_than_a_chunk() {
+        size := (2 << 20) + 12345
+        data := Buffer(size)
+        loop size // 4
+            NumPut("UInt", A_Index * 2654435761, data, (A_Index - 1) * 4)
+        path := App.Dir "\big.bin"
+        file := FileOpen(path, "w")
+        file.RawWrite(data, size)
+        file.Close()
+        AssertEq(Sha256.File(path), Sha256.Bytes(data.Ptr, size))
+    }
+
+    ; A failed step throws, and what Windows lent for the checksum is handed
+    ; back whatever happens.
+    static Test_sha256_cleans_up_when_it_fails() {
+        path := App.Dir "\some.bin"
+        FileAppend("some bytes", path, "UTF-8-RAW")
+        closed := 0
+        realClose := Sha256._Close
+        Patches.Set(Sha256, "_Close", (this, hash) => (closed++, realClose(this, hash)))
+        AssertEq(Sha256.File(path), Sha256.Text("some bytes"))
+        AssertEq(closed, 2)
+        Patches.Set(Sha256, "_Add", (*) => Sha256._Check(0xC0000008))  ; STATUS_INVALID_HANDLE
+        err := AssertThrows(OSError, () => Sha256.File(path))
+        AssertEq(err.Message, "SHA-256 failed (status 0xC0000008)")
+        AssertThrows(OSError, () => Sha256.Text("abc"))
+        AssertEq(closed, 4)
+        Sha256._Check(0)
     }
 
     static Test_seed_lock_is_free_here() {

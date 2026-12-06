@@ -407,7 +407,7 @@ class SetupWindow {
                 try req.Abort()
                 throw Error("no answer in " SetupWindow.SERVER_TIMEOUT_MS // 1000 " seconds")
             }
-            count := ServerStats.Read(Http.BodyText(Http.Check(req))).players
+            count := ServerStats.Read(Http.BodyText(Http.Check(req), ServerStats.MAX_BYTES)).players
         } catch as err {
             Logs.Warning("Could not read server status from " this.config.crcon_url ": " err.Message)
             count := ""

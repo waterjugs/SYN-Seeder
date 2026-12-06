@@ -9,7 +9,12 @@ name: Security Review
 # here directly, not through its action: the action installs Claude Code with
 # Node 18, for which npm picks the old 2.1.197, a release the newer models
 # refuse, and nothing set from a workflow changes that. Here Claude Code is
-# installed with a current Node, so it's the current release.
+# installed with a current Node, at the release pinned below.
+#
+# The reviewer and the actions are pinned to one commit each, and Claude Code
+# to one release, since this job holds the API key and can write to pull
+# requests. Nothing moves them on by itself: to update one, change it here.
+# (The Python packages in the reviewer's requirements file aren't pinned.)
 #
 # Needs an Anthropic API key in the CLAUDE_API_KEY secret. Pull requests from
 # forks and from Dependabot don't get secrets, so they're skipped. That also
@@ -42,6 +47,8 @@ env:
   # The newest Opus. It needs a current Claude Code, which is why the
   # reviewer's own action can't use it.
   REVIEW_MODEL: claude-opus-5-5
+  # Claude Code's release on npm: the newest on 2026-12-06.
+  CLAUDE_CODE_VERSION: '2.1.337'
 
 jobs:
   security:
@@ -50,7 +57,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Get the pull request
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           # Its own commit, so line numbers match its diff.
           ref: ${{ github.event.pull_request.head.sha }}
@@ -59,24 +66,24 @@ jobs:
           persist-credentials: false
 
       - name: Get the reviewer
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           repository: anthropics/claude-code-security-review
           ref: ${{ env.REVIEWER_COMMIT }}
           path: reviewer
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
           node-version: '22'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: '3.13'
 
       - name: Install Claude Code and what the reviewer needs
         run: |
-          npm install --global --no-fund --no-audit @anthropic-ai/claude-code
+          npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
           echo "Claude Code $(claude --version)"
           python -m pip install --disable-pip-version-check --quiet -r reviewer/claudecode/requirements.txt
           # Before it weeds out false alarms, the reviewer tries the API key
@@ -126,7 +133,7 @@ jobs:
 
       - name: Keep the result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: security-review-results
           path: |

@@ -54,7 +54,9 @@
 Main()
 
 Main() {
-    opts := ParseArgs(A_Args)
+    opts := CommandLine(A_Args)
+    if !opts
+        ExitApp(2)
     if opts.selftest {
         ExitApp(SelfTest.Run(opts.selftestLog))
     }

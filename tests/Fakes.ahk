@@ -323,19 +323,21 @@ Slice(list, start, stop := "") {
 }
 
 ; A stand-in WinHTTP request whose ResponseBody, like the real one, is a new
-; byte array on every read. ``ready`` false: one that never gets its answer.
+; byte array on every read (``reads`` counts them). ``ready`` false: one that
+; never gets its answer.
 class FakeResponse {
     __New(text, ready := true) {
         this.bytes := Buffer(Max(0, StrPut(text, "UTF-8") - 1))
         if this.bytes.Size
             StrPut(text, this.bytes, "UTF-8")
-        this.ready := ready, this.aborted := false
+        this.ready := ready, this.aborted := false, this.reads := 0
     }
     WaitForResponse(timeout := -1) => this.ready
     Abort() => this.aborted := true
     Status => 200
     ResponseBody {
         get {
+            this.reads++
             body := ComObjArray(0x11, this.bytes.Size)  ; VT_UI1
             if this.bytes.Size
                 DllCall("RtlMoveMemory", "Ptr", NumGet(ComObjValue(body), 8 + A_PtrSize, "Ptr"), "Ptr", this.bytes, "UPtr", this.bytes.Size)

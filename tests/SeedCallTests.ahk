@@ -434,6 +434,23 @@ class SeedCallTests {
         AssertEq(FileRead(SeedCalls.StatePath, "UTF-8"), before)
     }
 
+    ; A note that can't be put in place is left as it was, with no .tmp file
+    ; next to it, and the run says why.
+    static Test_a_note_that_cant_be_saved_stays_as_it_was() {
+        SeedCalls.SaveState({last_call: CALL_A, last_run: "", runs_today: 1, retry_after: ""})
+        before := FileRead(SeedCalls.StatePath, "UTF-8")
+        Logs.capture := []
+        held := FileOpen(SeedCalls.StatePath, "r -rwd")  ; another program has it open
+        try
+            AssertEq(SeedCalls.SaveState({last_call: CALL_B, last_run: "", runs_today: 2, retry_after: ""}), false)
+        finally
+            held.Close()
+        AssertEq(FileRead(SeedCalls.StatePath, "UTF-8"), before)
+        Assert(!FileExist(SeedCalls.StatePath ".tmp"), "the .tmp file was left behind")
+        AssertEq(Logs.capture.Length, 1)
+        Assert(InStr(Logs.capture[1], "WARNING Seed call: couldn't save " SeedCalls.StatePath " (") = 1, Logs.capture[1])
+    }
+
     ; The question window: no answer, or a reason to stop asking, closes it.
     static Test_the_question_closes_by_itself() {
         before := A_TickCount
